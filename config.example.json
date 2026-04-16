@@ -1,0 +1,21 @@
+{
+  "default_phone": "pixel",
+  "phones": {
+    "pixel": {
+      "user": "termux_user",
+      "target": "127.0.0.1",
+      "port": 18022,
+      "known_hosts": "/tmp/agent-notify-known-hosts",
+      "strict_host_key_checking": "accept-new",
+      "remote_command": "~/.agent-alert/bin/agent-phone-notify"
+    },
+    "tablet": {
+      "user": "termux_user",
+      "target": "127.0.0.1",
+      "port": 18023,
+      "known_hosts": "/tmp/agent-notify-known-hosts",
+      "strict_host_key_checking": "accept-new",
+      "remote_command": "~/.agent-alert/bin/agent-phone-notify"
+    }
+  }
+}

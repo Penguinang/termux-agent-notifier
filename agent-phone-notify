@@ -1,0 +1,58 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+
+json="$(cat)"
+
+python3 - "$json" <<'PY'
+import json
+import subprocess
+import sys
+
+data = json.loads(sys.argv[1] or "{}")
+
+title = str(data.get("title") or "Agent")
+content = str(data.get("content") or "Update")
+priority = str(data.get("priority") or "default")
+notification_id = str(data.get("id") or "agent-status")
+
+cmd = [
+    "termux-notification",
+    "--id", notification_id,
+    "--title", title,
+    "--content", content,
+    "--priority", priority,
+]
+
+string_options = {
+    "icon": "--icon",
+    "group": "--group",
+    "channel": "--channel",
+    "image_path": "--image-path",
+    "vibrate": "--vibrate",
+    "action": "--action",
+    "on_delete": "--on-delete",
+    "button1": "--button1",
+    "button1_action": "--button1-action",
+    "button2": "--button2",
+    "button2_action": "--button2-action",
+    "button3": "--button3",
+    "button3_action": "--button3-action",
+}
+
+for key, option in string_options.items():
+    value = data.get(key)
+    if value:
+        cmd.extend([option, str(value)])
+
+flag_options = {
+    "ongoing": "--ongoing",
+    "alert_once": "--alert-once",
+    "sound": "--sound",
+}
+
+for key, option in flag_options.items():
+    if data.get(key):
+        cmd.append(option)
+
+subprocess.run(cmd, check=True)
+PY
