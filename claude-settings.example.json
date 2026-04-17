@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/absolute/path/to/agent-notify/agent_hook_notify.py --agent claude",
-            "timeout": 10
+            "command": "/home/you/.agent-notify/bin/agent-hook-notify --agent claude",
+            "timeout": 3600
           }
         ]
       }
@@ -16,8 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/absolute/path/to/agent-notify/agent_hook_notify.py --agent claude",
-            "timeout": 10
+            "command": "/home/you/.agent-notify/bin/agent-hook-notify --agent claude",
+            "timeout": 3600
           }
         ]
       }

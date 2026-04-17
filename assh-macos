@@ -1,0 +1,2 @@
+#!/bin/sh
+exec ~/.agent-notify/bin/agent-ssh --clean-ssh-config --host macbook --receiver macos --local-user "$(whoami)" --remote-port auto --local-port 22 "$@"

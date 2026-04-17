@@ -1,21 +1,27 @@
 {
-  "default_phone": "pixel",
-  "phones": {
-    "pixel": {
+  "default_host": "phone",
+  "hosts": {
+    "phone": {
+      "transport": "ssh",
       "user": "termux_user",
       "target": "127.0.0.1",
       "port": 18022,
       "known_hosts": "/tmp/agent-notify-known-hosts",
       "strict_host_key_checking": "accept-new",
-      "remote_command": "~/.agent-alert/bin/agent-phone-notify"
+      "remote_command": "~/.agent-notify/bin/agent-host-notify --receiver termux"
     },
-    "tablet": {
-      "user": "termux_user",
+    "macbook": {
+      "transport": "ssh",
+      "user": "your_macos_user",
       "target": "127.0.0.1",
-      "port": 18023,
+      "port": 18024,
       "known_hosts": "/tmp/agent-notify-known-hosts",
       "strict_host_key_checking": "accept-new",
-      "remote_command": "~/.agent-alert/bin/agent-phone-notify"
+      "remote_command": "~/.agent-notify/bin/agent-host-notify --receiver macos"
+    },
+    "local-macos": {
+      "transport": "local",
+      "command": "~/.agent-notify/bin/agent-host-notify --receiver macos"
     }
   }
 }

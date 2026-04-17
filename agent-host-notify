@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""
+Host-side notification receiver.
+
+Reads the normalized Agent Alert JSON from stdin and renders it using a
+platform receiver such as Termux or macOS osascript.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import textwrap
+from typing import Any
+
+
+TERMUX_OPEN_COMMAND = "~/.agent-notify/bin/open-termux"
+MACOS_OPEN_COMMAND = "~/.agent-notify/bin/open-iterm-hotkey"
+TERMUX_DEFAULT_CHANNEL = "agent-alerts-v2"
+
+
+def load_payload() -> dict[str, Any]:
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise SystemExit("notification payload must be a JSON object")
+    return data
+
+
+def as_text(value: Any, fallback: str = "") -> str:
+    if value is None:
+        return fallback
+    return str(value)
+
+
+def compact_text(value: str, limit: int = 220) -> str:
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "..."
+
+
+def project_path(cwd: str) -> str:
+    home = os.path.expanduser("~")
+    if cwd.startswith(home):
+        return "~" + cwd[len(home) :]
+    return cwd
+
+
+def macos_message(data: dict[str, Any]) -> str:
+    content = compact_text(as_text(data.get("summary") or data.get("content"), "Update"), 360)
+    bits = []
+    project = as_text(data.get("project"), "")
+    event = as_text(data.get("event"), "")
+    agent = as_text(data.get("agent"), "")
+    timestamp = as_text(data.get("timestamp"), "")
+    cwd = as_text(data.get("cwd"), "")
+    meta = " · ".join(part for part in (agent, event, timestamp) if part)
+    if meta:
+        bits.append(meta)
+    if project:
+        bits.append(f"Project: {project}")
+    if cwd:
+        bits.append(f"Path: {project_path(cwd)}")
+    if content:
+        bits.append("")
+        bits.append(textwrap.fill(content, width=78))
+    return "\n".join(bits)
+
+
+def append_string_option(cmd: list[str], data: dict[str, Any], key: str, option: str) -> None:
+    value = data.get(key)
+    if value:
+        cmd.extend([option, str(value)])
+
+
+def render_termux(data: dict[str, Any]) -> None:
+    data = dict(data)
+    if not data.get("channel"):
+        data["channel"] = TERMUX_DEFAULT_CHANNEL
+    if not data.get("button1") and not data.get("button1_action"):
+        data["button1"] = "Open"
+        data["button1_action"] = TERMUX_OPEN_COMMAND
+    elif data.get("button1") and not data.get("button1_action"):
+        data["button1_action"] = TERMUX_OPEN_COMMAND
+
+    cmd = [
+        "termux-notification",
+        "--id",
+        as_text(data.get("id"), "agent-status"),
+        "--title",
+        as_text(data.get("title"), "Agent"),
+        "--content",
+        as_text(data.get("content"), "Update"),
+        "--priority",
+        as_text(data.get("priority"), "default"),
+    ]
+
+    string_options = {
+        "icon": "--icon",
+        "group": "--group",
+        "channel": "--channel",
+        "image_path": "--image-path",
+        "vibrate": "--vibrate",
+        "action": "--action",
+        "on_delete": "--on-delete",
+        "button1": "--button1",
+        "button1_action": "--button1-action",
+        "button2": "--button2",
+        "button2_action": "--button2-action",
+        "button3": "--button3",
+        "button3_action": "--button3-action",
+    }
+    for key, option in string_options.items():
+        append_string_option(cmd, data, key, option)
+
+    flag_options = {
+        "ongoing": "--ongoing",
+        "alert_once": "--alert-once",
+        "sound": "--sound",
+    }
+    for key, option in flag_options.items():
+        if data.get(key):
+            cmd.append(option)
+
+    ensure_termux_channel(as_text(data.get("channel"), TERMUX_DEFAULT_CHANNEL))
+    timeout = int(os.environ.get("AGENT_NOTIFY_RECEIVER_TIMEOUT", "15"))
+    subprocess.run(cmd, check=True, timeout=timeout)
+
+
+def ensure_termux_channel(channel: str) -> None:
+    if not channel or not shutil.which("termux-notification-channel"):
+        return
+    marker = os.path.expanduser(f"~/.agent-notify/channel-{channel}.created")
+    if os.path.exists(marker):
+        return
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    try:
+        subprocess.run(
+            ["termux-notification-channel", channel, "Agent Alerts"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pass
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write("created\n")
+
+
+def escape_applescript(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def render_macos(data: dict[str, Any]) -> None:
+    terminal_notifier = find_terminal_notifier()
+    if terminal_notifier:
+        render_macos_rich(data, terminal_notifier)
+        return
+
+    title = escape_applescript(as_text(data.get("title"), "Agent"))
+    content = escape_applescript(macos_message(data))
+    subtitle = escape_applescript(as_text(data.get("agent") or data.get("event"), ""))
+    sound = " sound name \"default\"" if data.get("sound") else ""
+    subtitle_clause = f' subtitle "{subtitle}"' if subtitle else ""
+    script = f'display notification "{content}" with title "{title}"{subtitle_clause}{sound}'
+    subprocess.run(["osascript", "-e", script], check=True)
+
+
+def find_terminal_notifier() -> str | None:
+    found = shutil.which("terminal-notifier")
+    if found:
+        return found
+    for path in (
+        "/opt/homebrew/bin/terminal-notifier",
+        "/usr/local/bin/terminal-notifier",
+    ):
+        if os.path.exists(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def render_macos_rich(data: dict[str, Any], terminal_notifier: str) -> None:
+    title = as_text(data.get("title"), "Agent")
+    content = macos_message(data)
+    project = as_text(data.get("project"), "")
+    agent = as_text(data.get("agent"), "")
+    event = as_text(data.get("event"), "")
+    subtitle = " · ".join(part for part in (agent, project, event) if part)
+    group = as_text(data.get("id"), "agent-status")
+    open_command = as_text(data.get("macos_open_command") or data.get("open_command"), MACOS_OPEN_COMMAND)
+    app_icon = as_text(
+        data.get("macos_app_icon") or data.get("app_icon"),
+        "/Applications/iTerm.app/Contents/Resources/AppIcon.icns",
+    )
+    sound = "default" if data.get("sound") else ""
+
+    cmd = [
+        terminal_notifier,
+        "-title",
+        title,
+        "-message",
+        content,
+        "-group",
+        group,
+        "-execute",
+        open_command,
+    ]
+    if subtitle:
+        cmd.extend(["-subtitle", subtitle])
+    if app_icon and os.path.exists(os.path.expanduser(app_icon)):
+        cmd.extend(["-appIcon", os.path.expanduser(app_icon)])
+    if sound:
+        cmd.extend(["-sound", sound])
+    subprocess.run(cmd, check=True)
+
+
+def detect_receiver() -> str:
+    if shutil.which("termux-notification"):
+        return "termux"
+    if platform.system() == "Darwin" and shutil.which("osascript"):
+        return "macos"
+    raise SystemExit("cannot auto-detect host receiver; pass --receiver termux|macos")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--receiver", choices=["auto", "termux", "macos"], default="auto")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    data = load_payload()
+    receiver = detect_receiver() if args.receiver == "auto" else args.receiver
+
+    if args.dry_run:
+        print(json.dumps({"receiver": receiver, "payload": data}, ensure_ascii=False))
+        return 0
+
+    if receiver == "termux":
+        render_termux(data)
+        return 0
+    if receiver == "macos":
+        render_macos(data)
+        return 0
+
+    raise SystemExit(f"unsupported receiver: {receiver}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

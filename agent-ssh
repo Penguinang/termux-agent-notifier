@@ -1,0 +1,180 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  cat <<'EOF'
+Usage:
+  agent-ssh [options] user@server [remote command...]
+
+Options:
+  --host NAME          Agent Alert host profile name on the server.
+  --receiver TYPE     Host receiver type: termux, macos, auto.
+  --local-user USER   Username that the server uses to SSH back to this host.
+  --remote-port PORT  Server-side reverse tunnel port, or "auto".
+  --local-port PORT   Local SSH daemon port on this host.
+  --target HOST       Server-side target host for reverse tunnel, default 127.0.0.1.
+  --clean-ssh-config  Resolve Host/User/Port, then ignore SSH config forwards.
+  --no-register       Do not register this host as the active notify target.
+  --no-tty            Do not force TTY allocation for default interactive login.
+
+Example:
+  agent-ssh --host macbook --receiver macos --local-user macuser --remote-port 8022 --local-port 22 user@server
+EOF
+}
+
+host="${AGENT_NOTIFY_HOST:-macbook}"
+receiver="${AGENT_NOTIFY_RECEIVER:-macos}"
+local_user="${AGENT_NOTIFY_HOST_USER:-${USER:-}}"
+if [ -z "$local_user" ] && command -v whoami >/dev/null 2>&1; then
+  local_user="$(whoami)"
+fi
+remote_port="${AGENT_NOTIFY_HOST_PORT:-8022}"
+local_port="${AGENT_NOTIFY_LOCAL_SSH_PORT:-22}"
+target="${AGENT_NOTIFY_HOST_TARGET:-127.0.0.1}"
+known_hosts="${AGENT_NOTIFY_KNOWN_HOSTS:-/tmp/agent-notify-known-hosts}"
+strict="${AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING:-accept-new}"
+register="1"
+tty="-t"
+clean_ssh_config="0"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --host)
+      host="$2"
+      shift 2
+      ;;
+    --receiver)
+      receiver="$2"
+      shift 2
+      ;;
+    --local-user)
+      local_user="$2"
+      shift 2
+      ;;
+    --remote-port)
+      remote_port="$2"
+      shift 2
+      ;;
+    --local-port)
+      local_port="$2"
+      shift 2
+      ;;
+    --target)
+      target="$2"
+      shift 2
+      ;;
+    --clean-ssh-config)
+      clean_ssh_config="1"
+      shift
+      ;;
+    --no-register)
+      register="0"
+      shift
+      ;;
+    --no-tty)
+      tty=""
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$#" -lt 1 ]; then
+  usage >&2
+  exit 2
+fi
+
+if [ -z "$local_user" ]; then
+  echo "missing --local-user or USER" >&2
+  exit 2
+fi
+
+server="$1"
+shift
+server_ssh_port=""
+server_ssh_port_args=""
+ssh_config_args=""
+
+if [ "$remote_port" = "auto" ] || [ "$remote_port" = "0" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    remote_port="$(python3 - <<'PY'
+import random
+print(random.randint(20000, 60999))
+PY
+)"
+  else
+    remote_port="$((20000 + ($$ % 40000)))"
+  fi
+fi
+
+if [ "$clean_ssh_config" = "1" ]; then
+  resolved="$(ssh -G "$server" 2>/dev/null || true)"
+  resolved_host="$(printf '%s\n' "$resolved" | awk '$1 == "hostname" { print $2; exit }')"
+  resolved_user="$(printf '%s\n' "$resolved" | awk '$1 == "user" { print $2; exit }')"
+  resolved_port="$(printf '%s\n' "$resolved" | awk '$1 == "port" { print $2; exit }')"
+  resolved_gssapi="$(printf '%s\n' "$resolved" | awk '$1 == "gssapiauthentication" { print $2; exit }')"
+  if [ -n "$resolved_host" ]; then
+    server="$resolved_host"
+  fi
+  if [ -n "$resolved_user" ]; then
+    server="${resolved_user}@${server}"
+  fi
+  if [ -n "$resolved_port" ]; then
+    server_ssh_port="$resolved_port"
+    server_ssh_port_args="-p $server_ssh_port"
+  fi
+  ssh_config_args="-F /dev/null"
+  if [ "$resolved_gssapi" = "yes" ]; then
+    ssh_config_args="$ssh_config_args -o GSSAPIAuthentication=yes"
+  fi
+fi
+
+remote_env="export AGENT_NOTIFY_HOST='$host'; \
+export PATH=\"\$HOME/.agent-notify/bin:\$PATH\"; \
+export AGENT_NOTIFY_HOST_USER='$local_user'; \
+export AGENT_NOTIFY_HOST_TARGET='$target'; \
+export AGENT_NOTIFY_HOST_PORT='$remote_port'; \
+export AGENT_NOTIFY_TRANSPORT='ssh'; \
+export AGENT_NOTIFY_KNOWN_HOSTS='$known_hosts'; \
+export AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING='$strict'; \
+export AGENT_NOTIFY_REMOTE_COMMAND='\$HOME/.agent-notify/bin/agent-host-notify --receiver $receiver';"
+
+register_command='mkdir -p "$HOME/.agent-notify"; if command -v agent-takeover-notify >/dev/null 2>&1; then agent-takeover-notify >>"$HOME/.agent-notify/takeover.log" 2>&1; elif [ -x "$HOME/.agent-notify/bin/agent-takeover-notify" ]; then "$HOME/.agent-notify/bin/agent-takeover-notify" >>"$HOME/.agent-notify/takeover.log" 2>&1; else echo "agent-takeover-notify not found" >>"$HOME/.agent-notify/takeover.log"; fi;'
+
+if [ "$#" -gt 0 ]; then
+  tty=""
+  remote_command="$*"
+else
+  remote_command='exec "${SHELL:-/bin/sh}" -l'
+fi
+
+if [ "$register" = "1" ]; then
+  remote_command="$register_command $remote_command"
+fi
+
+printf 'Agent Alert: host=%s receiver=%s remote_port=%s local=%s:%s user=%s\n' \
+  "$host" "$receiver" "$remote_port" "$target" "$local_port" "$local_user" >&2
+
+exec ssh \
+  $ssh_config_args \
+  -o ExitOnForwardFailure=yes \
+  $server_ssh_port_args \
+  $tty \
+  -R "${remote_port}:${target}:${local_port}" \
+  "$server" \
+  "$remote_env $remote_command"

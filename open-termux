@@ -1,0 +1,68 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -u
+
+export PATH="/data/data/com.termux/files/usr/bin:/system/bin:/system/xbin:$PATH"
+
+log="$HOME/.agent-notify/open-termux.log"
+mkdir -p "$HOME/.agent-notify"
+
+run() {
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$log"
+  "$@" >> "$log" 2>&1
+}
+
+run_shell() {
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$log"
+  sh -c "$*" >> "$log" 2>&1
+}
+
+{
+  echo "----"
+  date '+%Y-%m-%d %H:%M:%S'
+  echo "open-termux invoked"
+} >> "$log"
+
+run am startservice --user 0 \
+  -n com.termux/com.termux.app.RunCommandService \
+  -a com.termux.RUN_COMMAND \
+  --es com.termux.RUN_COMMAND_PATH /system/bin/sh \
+  --esa com.termux.RUN_COMMAND_ARGUMENTS "-c,true" \
+  --es com.termux.RUN_COMMAND_WORKDIR "$HOME" \
+  --ez com.termux.RUN_COMMAND_BACKGROUND false \
+  --es com.termux.RUN_COMMAND_SESSION_ACTION 1
+
+sleep 0.2
+
+run am start --user 0 \
+  -a android.intent.action.MAIN \
+  -c android.intent.category.LAUNCHER \
+  --activity-reorder-to-front \
+  --activity-single-top \
+  com.termux
+
+sleep 0.2
+
+run am start --user 0 \
+  --activity-reorder-to-front \
+  --activity-single-top \
+  -n com.termux/.app.TermuxActivity
+
+sleep 0.2
+
+run am start --user 0 \
+  -a android.intent.action.MAIN \
+  -c android.intent.category.LAUNCHER \
+  -n com.termux/.app.TermuxActivity
+
+sleep 0.2
+
+run am start --user 0 \
+  -a android.intent.action.MAIN \
+  -c android.intent.category.LAUNCHER \
+  -p com.termux
+
+sleep 0.2
+
+run_shell 'CLASSPATH=/system/framework/monkey.jar app_process /system/bin com.android.commands.monkey.Monkey -p com.termux -c android.intent.category.LAUNCHER 1'
+
+exit 0

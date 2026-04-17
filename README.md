@@ -1,90 +1,194 @@
-# Agent Notify
+# Agent Alert
 
-Server-side hook -> SSH reverse tunnel -> Termux notification.
+Agent Alert moves events from a server-side coding agent to a host-side
+notification surface.
 
-## Phone setup
+```text
+agent hook -> agent adapter -> normalized notification -> transport -> host receiver
+```
+
+## Supported Adapters
+
+- `claude`: Claude Code `Notification` and `Stop` hooks.
+- `codex`: Codex `notify` payloads.
+- `coco`: initial Coco-compatible adapter for common JSON fields.
+- `generic`: fallback adapter.
+
+Add a new agent by adding an adapter class in `agent_hook_notify.py` that
+returns the normalized notification JSON.
+
+## Supported Receivers
+
+- `termux`: uses `termux-notification`.
+- `macos`: uses `terminal-notifier` when available and falls back to
+  `osascript display notification`.
+
+Add a new host by adding a renderer in `agent-host-notify`.
+
+## Termux Host Setup
 
 Install Termux:API app, then in Termux:
 
 ```sh
 pkg install termux-api openssh python
 sshd
-mkdir -p ~/.agent-alert/bin
-cp agent-phone-notify ~/.agent-alert/bin/agent-phone-notify
-cp open-termux ~/.agent-alert/bin/open-termux
-chmod +x ~/.agent-alert/bin/agent-phone-notify ~/.agent-alert/bin/open-termux
+mkdir -p ~/.agent-notify/bin
+cp agent-host-notify ~/.agent-notify/bin/agent-host-notify
+cp agent-ssh ~/.agent-notify/bin/agent-ssh
+cp assh-termux ~/.agent-notify/bin/assh
+cp agent-takeover-notify ~/.agent-notify/bin/agent-takeover-notify
+cp open-termux ~/.agent-notify/bin/open-termux
+chmod +x ~/.agent-notify/bin/*
 ```
 
-## SSH tunnel
+Termux settings used by the Open button and normal volume keys:
 
-From the phone, connect to the agent server with a reverse tunnel:
+```properties
+allow-external-apps = true
+volume-keys = volume
+```
+
+Then reload settings:
 
 ```sh
-ssh -R 18022:127.0.0.1:8022 user@server
+termux-reload-settings
 ```
 
-## Server test
+Connect from the phone:
 
 ```sh
-echo '{"hook_event_name":"Notification","message":"Claude needs approval","cwd":"/repo/app"}' \
-  | ./agent_hook_notify.py --agent claude --user termux_user --target 127.0.0.1 --port 18022
+~/.agent-notify/bin/assh server
 ```
 
-Or set defaults on the server:
+## macOS Host Setup
+
+On macOS:
 
 ```sh
-export AGENT_NOTIFY_PHONE_USER=termux_user
-export AGENT_NOTIFY_PHONE_TARGET=127.0.0.1
-export AGENT_NOTIFY_PHONE_PORT=18022
-export AGENT_NOTIFY_KNOWN_HOSTS=/tmp/agent-notify-known-hosts
-export AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING=accept-new
+mkdir -p ~/.agent-notify/bin
+cp agent-host-notify ~/.agent-notify/bin/agent-host-notify
+cp agent-ssh ~/.agent-notify/bin/agent-ssh
+cp assh-macos ~/.agent-notify/bin/assh
+cp agent-takeover-notify ~/.agent-notify/bin/agent-takeover-notify
+cp open-iterm-hotkey ~/.agent-notify/bin/open-iterm-hotkey
+chmod +x ~/.agent-notify/bin/*
 ```
 
-## Multiple phones
-
-Use a config file so hooks do not hard-code phone usernames or ports:
+For richer notifications:
 
 ```sh
-mkdir -p ~/.config/agent-notify
-cp config.example.json ~/.config/agent-notify/config.json
+brew install terminal-notifier
 ```
 
-Then pick a phone by profile:
+Connect from macOS:
 
 ```sh
-echo '{"hook_event_name":"Notification","message":"Claude needs approval","cwd":"/repo/app"}' \
-  | ./agent_hook_notify.py --agent claude --phone pixel
+~/.agent-notify/bin/assh server
 ```
 
-You can also set:
+When multiple hosts may log in to the same server at the same time, use an
+auto-generated server-side tunnel port:
 
 ```sh
-export AGENT_NOTIFY_PHONE=pixel
+~/.agent-notify/bin/agent-ssh --host macbook --receiver macos --local-user macuser --remote-port auto --local-port 22 user@server
 ```
 
-## Claude Code config
+The generated port is injected into the remote process as
+`AGENT_NOTIFY_HOST_PORT`, so hooks launched from that SSH session call back to
+the right host. `ExitOnForwardFailure=yes` is enabled, so SSH exits if the
+chosen reverse tunnel cannot be opened.
 
-Put the content of `claude-settings.example.json` into `~/.claude/settings.json`
-or `.claude/settings.local.json`, and replace `/absolute/path/to/...`.
+By default, `agent-ssh` also registers the current host into:
 
-## Notification fields
+```text
+~/.agent-notify/runtime.json
+```
 
-The phone receiver supports these JSON fields:
+Hooks read `runtime.json` before environment variables and static config, so a
+new login can take over notifications from an already-running tmux/agent
+session. Use `--no-register` to disable this behavior.
+
+Manual takeover from any injected SSH shell:
+
+```sh
+~/.agent-notify/bin/agent-takeover-notify
+```
+
+The wrapper injects these remote environment variables:
+
+```sh
+AGENT_NOTIFY_HOST
+AGENT_NOTIFY_HOST_USER
+AGENT_NOTIFY_HOST_TARGET
+AGENT_NOTIFY_HOST_PORT
+AGENT_NOTIFY_TRANSPORT
+AGENT_NOTIFY_KNOWN_HOSTS
+AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING
+AGENT_NOTIFY_REMOTE_COMMAND
+```
+
+## Server Config
+
+Install the server-side hook entry and takeover helper on the agent server:
+
+```sh
+mkdir -p ~/.agent-notify/bin
+cp agent_hook_notify.py ~/.agent-notify/bin/agent-hook-notify
+cp agent-takeover-notify ~/.agent-notify/bin/agent-takeover-notify
+chmod +x ~/.agent-notify/bin/agent-hook-notify ~/.agent-notify/bin/agent-takeover-notify
+```
+
+```sh
+mkdir -p ~/.agent-notify
+cp config.example.json ~/.agent-notify/config.json
+```
+
+Pick a host:
+
+```sh
+export AGENT_NOTIFY_HOST=phone
+```
+
+Or pass it per command:
+
+```sh
+./agent_hook_notify.py --agent claude --host phone
+./agent_hook_notify.py --agent codex --host macbook '{"type":"agent-turn-complete","last-assistant-message":"Done"}'
+```
+
+## Claude Code
+
+Use this command in Claude Code `Notification` and `Stop` hooks:
+
+```sh
+~/.agent-notify/bin/agent-hook-notify --agent claude
+```
+
+## Codex
+
+Use this in `~/.codex/config.toml`:
+
+```toml
+notify = ["/home/you/.agent-notify/bin/agent-hook-notify", "--agent", "codex"]
+```
+
+## Notification Payload
+
+Receivers consume this normalized JSON:
 
 ```json
 {
-  "title": "Claude · app",
-  "content": "Needs approval",
-  "id": "claude-app",
-  "priority": "high",
-  "icon": "smart_toy",
+  "title": "Codex · app",
+  "content": "Task finished",
+  "id": "codex-app",
+  "agent": "codex",
+  "event": "agent-turn-complete",
+  "priority": "max",
   "group": "agent",
+  "channel": "agent-alerts-v2",
   "sound": true,
-  "vibrate": "100,100,100",
-  "ongoing": false,
-  "alert_once": true,
+  "vibrate": "500,300,500",
   "button1": "Open",
-  "button1_action": "termux-toast 'Open action'",
-  "image_path": "/data/data/com.termux/files/home/pic.png"
+  "button1_action": "~/.agent-notify/bin/open-termux"
 }
 ```

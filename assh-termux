@@ -1,0 +1,17 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -u
+
+ensure_sshd() {
+  command -v sshd >/dev/null 2>&1 || return 0
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -x sshd >/dev/null 2>&1 && return 0
+  elif ps -ef 2>/dev/null | grep '[s]shd' >/dev/null 2>&1; then
+    return 0
+  fi
+  sshd
+  sleep 0.2
+}
+
+ensure_sshd
+
+exec ~/.agent-notify/bin/agent-ssh --host phone --receiver termux --local-user "$(whoami)" --remote-port auto --local-port 8022 "$@"

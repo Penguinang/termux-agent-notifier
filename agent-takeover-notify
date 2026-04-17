@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""
+Take over the active Agent Alert notification target.
+
+This is intended to run on the server after logging in through agent-ssh. It
+copies AGENT_NOTIFY_* values from the current shell into runtime.json so hooks
+from already-running agents can switch to this host without restarting.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+
+def runtime_config_path(path: str | None = None) -> Path:
+    selected = path or os.environ.get("AGENT_NOTIFY_RUNTIME_CONFIG", "~/.agent-notify/runtime.json")
+    return Path(selected).expanduser()
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    if path.stat().st_size == 0:
+        return {}
+    with path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise SystemExit("runtime config must be a JSON object")
+    return data
+
+
+def env_value(name: str, fallback: str | None = None) -> str | None:
+    return os.environ.get(name) or fallback
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--name", default=env_value("AGENT_NOTIFY_HOST", "current"))
+    parser.add_argument("--user", default=env_value("AGENT_NOTIFY_HOST_USER"))
+    parser.add_argument("--target", default=env_value("AGENT_NOTIFY_HOST_TARGET", "127.0.0.1"))
+    parser.add_argument("--port", default=env_value("AGENT_NOTIFY_HOST_PORT"))
+    parser.add_argument("--transport", default=env_value("AGENT_NOTIFY_TRANSPORT", "ssh"))
+    parser.add_argument("--remote-command", default=env_value("AGENT_NOTIFY_REMOTE_COMMAND"))
+    parser.add_argument("--known-hosts", default=env_value("AGENT_NOTIFY_KNOWN_HOSTS"))
+    parser.add_argument(
+        "--strict-host-key-checking",
+        default=env_value("AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING"),
+    )
+    parser.add_argument("--runtime-config")
+    parser.add_argument("--print", action="store_true")
+    args = parser.parse_args()
+
+    if not args.name:
+        raise SystemExit("missing target name")
+    if args.transport == "ssh" and (not args.user or not args.port or not args.remote_command):
+        raise SystemExit("missing AGENT_NOTIFY_HOST_USER, AGENT_NOTIFY_HOST_PORT, or AGENT_NOTIFY_REMOTE_COMMAND")
+
+    path = runtime_config_path(args.runtime_config)
+    data = load_json(path)
+    hosts = data.setdefault("hosts", {})
+    host: dict[str, Any] = {
+        "transport": args.transport,
+        "target": args.target,
+    }
+    if args.user:
+        host["user"] = args.user
+    if args.port:
+        host["port"] = int(args.port)
+    if args.remote_command:
+        host["remote_command"] = args.remote_command
+    if args.known_hosts:
+        host["known_hosts"] = args.known_hosts
+    if args.strict_host_key_checking:
+        host["strict_host_key_checking"] = args.strict_host_key_checking
+
+    hosts[args.name] = host
+    data["default_host"] = args.name
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if args.print:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print(f"agent notify target taken over: {args.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

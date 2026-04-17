@@ -1,0 +1,21 @@
+#!/usr/bin/env osascript
+
+tell application "iTerm2"
+  activate
+  repeat with w in windows
+    if is hotkey window of w then
+      reveal hotkey window w
+      return
+    end if
+  end repeat
+  try
+    create hotkey window with profile "Hotkey Window"
+    return
+  end try
+end tell
+
+try
+  tell application "System Events"
+    key code 50 using control down
+  end tell
+end try

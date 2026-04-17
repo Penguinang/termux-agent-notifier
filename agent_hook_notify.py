@@ -2,8 +2,8 @@
 """
 Server-side agent hook notifier.
 
-Reads an agent hook event JSON from stdin, normalizes it, then sends it through
-an SSH reverse tunnel to a Termux-side receiver.
+Reads an agent hook event JSON from stdin or argv, normalizes it, then sends it
+to a host receiver over SSH or a local command.
 """
 
 from __future__ import annotations
@@ -14,9 +14,16 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+
+AGENT_NOTIFY_HOME = "~/.agent-notify"
+HOST_RECEIVER_COMMAND = f"{AGENT_NOTIFY_HOME}/bin/agent-host-notify --receiver auto"
+TERMUX_OPEN_COMMAND = f"{AGENT_NOTIFY_HOME}/bin/open-termux"
 
 
 @dataclass
@@ -42,6 +49,10 @@ class Notification:
     button3: str | None = None
     button3_action: str | None = None
     image_path: str | None = None
+    project: str | None = None
+    cwd: str | None = None
+    timestamp: str | None = None
+    summary: str | None = None
 
     def to_json(self) -> str:
         data = {
@@ -66,8 +77,22 @@ class Notification:
             "button3": self.button3,
             "button3_action": self.button3_action,
             "image_path": self.image_path,
+            "project": self.project,
+            "cwd": self.cwd,
+            "timestamp": self.timestamp,
+            "summary": self.summary,
         }
         return json.dumps({k: v for k, v in data.items() if v is not None}, ensure_ascii=False)
+
+
+def now_label() -> str:
+    return datetime.now().strftime("%H:%M")
+
+
+def clean_message(value: Any, fallback: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return " ".join(value.strip().split())
+    return fallback
 
 
 class BaseAdapter:
@@ -83,6 +108,9 @@ class BaseAdapter:
             content=f"{project} updated",
             event=event_name,
             agent=self.name,
+            project=project,
+            cwd=str(cwd),
+            timestamp=now_label(),
         )
 
 
@@ -124,18 +152,22 @@ class ClaudeAdapter(BaseAdapter):
     ) -> Notification:
         return Notification(
             title=f"Claude · {project}",
-            content=content,
+            content=clean_message(content, "Claude updated"),
             event=event_name,
             agent=self.name,
             priority="max",
             notification_id=f"claude-{project}",
             group="agent",
-            channel="agent-alerts",
+            channel=None,
             sound=True,
             vibrate="500,300,500",
             alert_once=False,
             button1="Open",
-            button1_action="~/.agent-alert/bin/open-termux",
+            button1_action=TERMUX_OPEN_COMMAND,
+            project=project,
+            cwd=str(Path.cwd()),
+            timestamp=now_label(),
+            summary=clean_message(content, "Claude updated"),
         )
 
     def normalize(self, event: dict[str, Any]) -> Notification | None:
@@ -145,11 +177,15 @@ class ClaudeAdapter(BaseAdapter):
 
         if event_name == "Notification":
             message = self.extract_content(event, "Claude needs attention")
-            return self.build_notification(project=project, event_name=event_name, content=message)
+            notification = self.build_notification(project=project, event_name=event_name, content=message)
+            notification.cwd = str(cwd)
+            return notification
 
         if event_name == "Stop":
             message = self.extract_content(event, "Response finished")
-            return self.build_notification(project=project, event_name=event_name, content=message)
+            notification = self.build_notification(project=project, event_name=event_name, content=message)
+            notification.cwd = str(cwd)
+            return notification
 
         return None
 
@@ -171,31 +207,74 @@ class CodexAdapter(BaseAdapter):
 
         return Notification(
             title=f"Codex · {project}",
-            content=message,
+            content=clean_message(message, "Codex updated"),
             event=event_name,
             agent=self.name,
             priority="max",
             notification_id=f"codex-{project}",
             group="agent",
-            channel="agent-alerts",
+            channel=None,
             sound=True,
             vibrate="500,300,500",
             alert_once=False,
             button1="Open",
-            button1_action="~/.agent-alert/bin/open-termux",
+            button1_action=TERMUX_OPEN_COMMAND,
+            project=project,
+            cwd=str(cwd),
+            timestamp=now_label(),
+            summary=clean_message(message, "Codex updated"),
+        )
+
+
+class CocoAdapter(BaseAdapter):
+    name = "coco"
+
+    def normalize(self, event: dict[str, Any]) -> Notification | None:
+        event_name = str(event.get("event") or event.get("type") or event.get("hook_event_name") or "event")
+        cwd = event.get("cwd") or event.get("project_dir") or event.get("workspace") or os.getcwd()
+        project = Path(str(cwd)).name or "project"
+        message = str(
+            event.get("message")
+            or event.get("summary")
+            or event.get("result")
+            or event.get("response")
+            or event.get("last_assistant_message")
+            or event.get("last-assistant-message")
+            or "Coco updated"
+        )
+
+        return Notification(
+            title=f"Coco · {project}",
+            content=clean_message(message, "Coco updated"),
+            event=event_name,
+            agent=self.name,
+            priority="max",
+            notification_id=f"coco-{project}",
+            group="agent",
+            channel=None,
+            sound=True,
+            vibrate="500,300,500",
+            alert_once=False,
+            button1="Open",
+            button1_action=TERMUX_OPEN_COMMAND,
+            project=project,
+            cwd=str(cwd),
+            timestamp=now_label(),
+            summary=clean_message(message, "Coco updated"),
         )
 
 
 ADAPTERS: dict[str, BaseAdapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
+    "coco": CocoAdapter(),
     "generic": BaseAdapter(),
 }
 
 
 def load_config(path: str | None) -> dict[str, Any]:
     if not path:
-        path = os.environ.get("AGENT_NOTIFY_CONFIG", "~/.config/agent-notify/config.json")
+        path = os.environ.get("AGENT_NOTIFY_CONFIG", f"{AGENT_NOTIFY_HOME}/config.json")
     config_path = Path(path).expanduser()
     if not config_path.exists():
         return {}
@@ -206,13 +285,56 @@ def load_config(path: str | None) -> dict[str, Any]:
     return data
 
 
-def resolve_phone(config: dict[str, Any], phone: str | None) -> dict[str, Any]:
-    phones = config.get("phones") if isinstance(config.get("phones"), dict) else {}
-    selected = phone or os.environ.get("AGENT_NOTIFY_PHONE") or config.get("default_phone")
-    if selected and selected in phones and isinstance(phones[selected], dict):
-        return phones[selected]
-    if selected and selected not in phones:
-        raise SystemExit(f"unknown phone profile: {selected}")
+def runtime_config_path(path: str | None = None) -> Path:
+    selected = path or os.environ.get("AGENT_NOTIFY_RUNTIME_CONFIG", f"{AGENT_NOTIFY_HOME}/runtime.json")
+    return Path(selected).expanduser()
+
+
+def load_runtime_config(path: str | None = None) -> dict[str, Any]:
+    selected = runtime_config_path(path)
+    if not selected.exists():
+        return {}
+    with selected.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise SystemExit("runtime config JSON must be an object")
+    return data
+
+
+def merge_runtime_config(config: dict[str, Any], runtime: dict[str, Any]) -> dict[str, Any]:
+    if not runtime:
+        return config
+
+    merged = dict(config)
+    hosts = dict(config.get("hosts", {})) if isinstance(config.get("hosts"), dict) else {}
+    runtime_hosts = runtime.get("hosts") if isinstance(runtime.get("hosts"), dict) else {}
+    hosts.update(runtime_hosts)
+    merged["hosts"] = hosts
+
+    if runtime.get("default_host"):
+        merged["default_host"] = runtime["default_host"]
+        merged["_runtime_default_host"] = runtime["default_host"]
+    return merged
+
+
+def resolve_host(config: dict[str, Any], host: str | None) -> dict[str, Any]:
+    hosts: dict[str, Any] = {}
+    if isinstance(config.get("hosts"), dict):
+        hosts.update(config["hosts"])
+    if isinstance(config.get("phones"), dict):
+        hosts.update(config["phones"])
+    selected = (
+        host
+        or config.get("_runtime_default_host")
+        or os.environ.get("AGENT_NOTIFY_HOST")
+        or os.environ.get("AGENT_NOTIFY_PHONE")
+        or config.get("default_host")
+        or config.get("default_phone")
+    )
+    if selected and selected in hosts and isinstance(hosts[selected], dict):
+        return hosts[selected]
+    if selected and selected not in hosts:
+        raise SystemExit(f"unknown host profile: {selected}")
     return {}
 
 
@@ -236,43 +358,54 @@ def detect_agent(event: dict[str, Any], requested: str) -> str:
         return "claude"
     if str(event.get("agent", "")).lower() == "codex":
         return "codex"
+    if str(event.get("agent", "")).lower() == "coco":
+        return "coco"
     return "generic"
 
 
-def send_over_ssh(payload: str, args: argparse.Namespace, phone_config: dict[str, Any]) -> None:
+def send_local(payload: str, command: str) -> None:
+    subprocess.run(command, input=payload, text=True, shell=True, check=True)
+
+
+def send_over_ssh(payload: str, args: argparse.Namespace, host_config: dict[str, Any]) -> None:
+    # Runtime/static host config must beat stale AGENT_NOTIFY_* inherited by
+    # already-running tmux/agent processes. CLI args remain the explicit override.
     target = (
         args.target
+        or host_config.get("target")
+        or os.environ.get("AGENT_NOTIFY_HOST_TARGET")
         or os.environ.get("AGENT_NOTIFY_PHONE_TARGET")
-        or phone_config.get("target")
         or "127.0.0.1"
     )
     user = (
         args.user
+        or host_config.get("user")
+        or os.environ.get("AGENT_NOTIFY_HOST_USER")
         or os.environ.get("AGENT_NOTIFY_PHONE_USER")
-        or phone_config.get("user")
         or "termux_user"
     )
     port = str(
         args.port
+        or host_config.get("port")
+        or os.environ.get("AGENT_NOTIFY_HOST_PORT")
         or os.environ.get("AGENT_NOTIFY_PHONE_PORT")
-        or phone_config.get("port")
         or "18022"
     )
     remote_command = (
         args.remote_command
+        or host_config.get("remote_command")
         or os.environ.get("AGENT_NOTIFY_REMOTE_COMMAND")
-        or phone_config.get("remote_command")
-        or "~/.agent-alert/bin/agent-phone-notify"
+        or HOST_RECEIVER_COMMAND
     )
     known_hosts = (
         args.known_hosts
+        or host_config.get("known_hosts")
         or os.environ.get("AGENT_NOTIFY_KNOWN_HOSTS")
-        or phone_config.get("known_hosts")
     )
     strict_host_key_checking = (
         args.strict_host_key_checking
+        or host_config.get("strict_host_key_checking")
         or os.environ.get("AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING")
-        or phone_config.get("strict_host_key_checking")
     )
 
     destination = f"{user}@{target}" if user else target
@@ -293,14 +426,71 @@ def send_over_ssh(payload: str, args: argparse.Namespace, phone_config: dict[str
     subprocess.run(cmd, input=payload, text=True, check=True)
 
 
+def retry_delays() -> list[int]:
+    raw = os.environ.get("AGENT_NOTIFY_RETRY_DELAYS")
+    if raw:
+        return [int(part.strip()) for part in raw.split(",") if part.strip()]
+    return [20, 60, 300, 900, 1800]
+
+
+def retryable_error(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return True
+    if isinstance(exc, socket.timeout):
+        return True
+    if isinstance(exc, subprocess.CalledProcessError):
+        return exc.returncode == 255
+    return False
+
+
+def send_with_retries(payload: str, args: argparse.Namespace, host_config: dict[str, Any]) -> None:
+    delays = retry_delays()
+    max_retries = int(os.environ.get("AGENT_NOTIFY_MAX_RETRIES", str(len(delays))))
+    delays = delays[:max_retries]
+    attempt = 0
+    while True:
+        try:
+            send_notification_once(payload, args, host_config)
+            return
+        except (OSError, subprocess.CalledProcessError, socket.timeout) as exc:
+            if attempt >= len(delays) or not retryable_error(exc):
+                raise
+            delay = delays[attempt]
+            attempt += 1
+            print(f"agent notify failed, retry {attempt}/{len(delays)} in {delay}s: {exc}", file=sys.stderr)
+            time.sleep(delay)
+
+
+def send_notification_once(payload: str, args: argparse.Namespace, host_config: dict[str, Any]) -> None:
+    transport = args.transport or host_config.get("transport") or os.environ.get("AGENT_NOTIFY_TRANSPORT") or "ssh"
+    if transport == "ssh":
+        send_over_ssh(payload, args, host_config)
+        return
+    if transport == "local":
+        command = (
+            args.local_command
+            or host_config.get("command")
+            or host_config.get("local_command")
+            or os.environ.get("AGENT_NOTIFY_LOCAL_COMMAND")
+            or HOST_RECEIVER_COMMAND
+        )
+        send_local(payload, command)
+        return
+    raise SystemExit(f"unsupported transport: {transport}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", default=os.environ.get("AGENT_NOTIFY_AGENT", "auto"))
     parser.add_argument("--target")
     parser.add_argument("--user")
     parser.add_argument("--port", type=int)
+    parser.add_argument("--host")
     parser.add_argument("--phone")
+    parser.add_argument("--transport", choices=["ssh", "local"])
+    parser.add_argument("--local-command")
     parser.add_argument("--config")
+    parser.add_argument("--runtime-config")
     parser.add_argument("--remote-command")
     parser.add_argument("--known-hosts")
     parser.add_argument("--strict-host-key-checking")
@@ -308,8 +498,8 @@ def main() -> int:
     parser.add_argument("event_json", nargs="?")
     args = parser.parse_args()
 
-    config = load_config(args.config)
-    phone_config = resolve_phone(config, args.phone)
+    config = merge_runtime_config(load_config(args.config), load_runtime_config(args.runtime_config))
+    host_config = resolve_host(config, args.host or args.phone)
     event = load_event(args.event_json)
     agent = detect_agent(event, args.agent)
     adapter = ADAPTERS.get(agent, ADAPTERS["generic"])
@@ -324,7 +514,7 @@ def main() -> int:
         return 0
 
     try:
-        send_over_ssh(payload, args, phone_config)
+        send_with_retries(payload, args, host_config)
     except (OSError, subprocess.CalledProcessError, socket.timeout) as exc:
         print(f"agent notify failed: {exc}", file=sys.stderr)
         return 1
