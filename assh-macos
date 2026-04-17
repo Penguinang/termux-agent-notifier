@@ -1,2 +1,22 @@
 #!/bin/sh
-exec ~/.agent-notify/bin/agent-ssh --clean-ssh-config --host macbook --receiver macos --local-user "$(whoami)" --remote-port auto --local-port 22 "$@"
+set -u
+
+if [ -f "$HOME/.agent-notify/client.env" ]; then
+  . "$HOME/.agent-notify/client.env"
+fi
+
+host="${AGENT_NOTIFY_HOST:-macbook}"
+receiver="${AGENT_NOTIFY_RECEIVER:-macos}"
+remote_port="${AGENT_NOTIFY_HOST_PORT:-auto}"
+local_port="${AGENT_NOTIFY_LOCAL_SSH_PORT:-22}"
+target="${AGENT_NOTIFY_HOST_TARGET:-127.0.0.1}"
+
+exec ~/.agent-notify/bin/agent-ssh \
+  --clean-ssh-config \
+  --host "$host" \
+  --receiver "$receiver" \
+  --local-user "$(whoami)" \
+  --remote-port "$remote_port" \
+  --local-port "$local_port" \
+  --target "$target" \
+  "$@"

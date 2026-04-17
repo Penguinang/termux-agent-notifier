@@ -30,34 +30,18 @@ Add a new host by adding a renderer in `agent-host-notify`.
 Install Termux:API app, then in Termux:
 
 ```sh
-pkg install termux-api openssh python
-sshd
-mkdir -p ~/.agent-notify/bin
-cp agent-host-notify ~/.agent-notify/bin/agent-host-notify
-cp agent-ssh ~/.agent-notify/bin/agent-ssh
-cp assh-termux ~/.agent-notify/bin/assh
-cp agent-takeover-notify ~/.agent-notify/bin/agent-takeover-notify
-cp open-termux ~/.agent-notify/bin/open-termux
-chmod +x ~/.agent-notify/bin/*
+./install-client.sh --platform termux
 ```
 
-Termux settings used by the Open button and normal volume keys:
-
-```properties
-allow-external-apps = true
-volume-keys = volume
-```
-
-Then reload settings:
-
-```sh
-termux-reload-settings
-```
+The installer copies client commands into `~/.agent-notify/bin`, installs
+Termux packages when `pkg` is available, and writes these Termux settings:
+`allow-external-apps = true` and `volume-keys = volume`.
+It also writes `~/.agent-notify/client.env`, which `assh` reads at startup.
 
 Connect from the phone:
 
 ```sh
-~/.agent-notify/bin/assh server
+assh server
 ```
 
 ## macOS Host Setup
@@ -65,25 +49,29 @@ Connect from the phone:
 On macOS:
 
 ```sh
-mkdir -p ~/.agent-notify/bin
-cp agent-host-notify ~/.agent-notify/bin/agent-host-notify
-cp agent-ssh ~/.agent-notify/bin/agent-ssh
-cp assh-macos ~/.agent-notify/bin/assh
-cp agent-takeover-notify ~/.agent-notify/bin/agent-takeover-notify
-cp open-iterm-hotkey ~/.agent-notify/bin/open-iterm-hotkey
-chmod +x ~/.agent-notify/bin/*
+./install-client.sh --platform macos
 ```
 
 For richer notifications:
 
 ```sh
-brew install terminal-notifier
+./install-client.sh --platform macos --with-deps
 ```
+
+The installer writes `~/.agent-notify/client.env`, which `assh` reads at
+startup.
 
 Connect from macOS:
 
 ```sh
-~/.agent-notify/bin/assh server
+assh server
+```
+
+Use a custom server-side host name or local SSH port:
+
+```sh
+./install-client.sh --platform termux --host-name pixel7 --local-port 8022
+./install-client.sh --platform macos --host-name work-mac --local-port 22
 ```
 
 When multiple hosts may log in to the same server at the same time, use an
