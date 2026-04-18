@@ -147,19 +147,9 @@ install_termux_shortcuts() {
 
   write_termux_shortcut "$shortcuts_dir/assh-tmux" \
     'session="${AGENT_NOTIFY_TMUX_SESSION:-agent}"' \
-    'if command -v termux-dialog >/dev/null 2>&1; then' \
-    '  server_input=$(termux-dialog text -t "ssh server" -i "$server" 2>/dev/null || true)' \
-    '  server_picked=$(printf "%s" "$server_input" | sed -n '\''s/.*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\'')' \
-    '  [ -n "$server_picked" ] && server="$server_picked"' \
-    '  input=$(termux-dialog text -t "tmux session" -i "$session" 2>/dev/null || true)' \
-    '  picked=$(printf "%s" "$input" | sed -n '\''s/.*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\'')' \
-    '  [ -n "$picked" ] && session="$picked"' \
-    'fi' \
     'case "$session" in *[!A-Za-z0-9_.-]*|"") session=agent ;; esac' \
-    'AGENT_NOTIFY_FORCE_TTY=1 exec "$HOME/.agent-notify/bin/assh" "$server" "tmux new -A -s $session"'
-
-  write_termux_shortcut "$shortcuts_dir/assh-takeover" \
-    'AGENT_NOTIFY_FORCE_TTY=1 exec "$HOME/.agent-notify/bin/assh" "$server" "agent-takeover-notify >/dev/null 2>&1; exec \${SHELL:-/bin/sh} -l"'
+    'AGENT_NOTIFY_FORCE_TTY=1 exec "$HOME/.agent-notify/bin/assh" "$server" "tmux new -A -s $session \\; choose-tree -Zs"'
+  rm -f "$shortcuts_dir/assh-takeover"
 
   log "installed Termux dynamic shortcuts into $shortcuts_dir"
   log "open Termux:Widget and tap CREATE SHORTCUTS"

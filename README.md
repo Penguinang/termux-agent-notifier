@@ -37,8 +37,8 @@ The installer copies client commands into `~/.agent-notify/bin`, installs
 Termux packages when `pkg` is available, and writes these Termux settings:
 `allow-external-apps = true` and `volume-keys = volume`.
 It also writes `~/.agent-notify/client.env`, which `assh` reads at startup.
-It creates three Termux:Widget dynamic shortcuts:
-`assh-connect`, `assh-tmux`, and `assh-takeover`.
+It creates two Termux:Widget dynamic shortcuts:
+`assh-connect` and `assh-tmux`.
 
 Open Termux:Widget and tap `CREATE SHORTCUTS` to add 1x1 launcher shortcuts.
 
