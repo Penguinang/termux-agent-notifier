@@ -15,6 +15,7 @@ Options:
   --target HOST       Server-side target host for reverse tunnel, default 127.0.0.1.
   --clean-ssh-config  Resolve Host/User/Port, then ignore SSH config forwards.
   --no-register       Do not register this host as the active notify target.
+  --tty               Force TTY allocation even when a remote command is used.
   --no-tty            Do not force TTY allocation for default interactive login.
 
 Example:
@@ -34,7 +35,12 @@ target="${AGENT_NOTIFY_HOST_TARGET:-127.0.0.1}"
 known_hosts="${AGENT_NOTIFY_KNOWN_HOSTS:-/tmp/agent-notify-known-hosts}"
 strict="${AGENT_NOTIFY_STRICT_HOST_KEY_CHECKING:-accept-new}"
 register="1"
-tty="-t"
+force_tty="${AGENT_NOTIFY_FORCE_TTY:-0}"
+if [ "$force_tty" = "1" ]; then
+  tty="-tt"
+else
+  tty="-t"
+fi
 clean_ssh_config="0"
 
 while [ "$#" -gt 0 ]; do
@@ -71,7 +77,13 @@ while [ "$#" -gt 0 ]; do
       register="0"
       shift
       ;;
+    --tty)
+      force_tty="1"
+      tty="-tt"
+      shift
+      ;;
     --no-tty)
+      force_tty="0"
       tty=""
       shift
       ;;
@@ -157,7 +169,9 @@ export AGENT_NOTIFY_REMOTE_COMMAND='\$HOME/.agent-notify/bin/agent-host-notify -
 register_command='mkdir -p "$HOME/.agent-notify"; if command -v agent-takeover-notify >/dev/null 2>&1; then agent-takeover-notify >>"$HOME/.agent-notify/takeover.log" 2>&1; elif [ -x "$HOME/.agent-notify/bin/agent-takeover-notify" ]; then "$HOME/.agent-notify/bin/agent-takeover-notify" >>"$HOME/.agent-notify/takeover.log" 2>&1; else echo "agent-takeover-notify not found" >>"$HOME/.agent-notify/takeover.log"; fi;'
 
 if [ "$#" -gt 0 ]; then
-  tty=""
+  if [ "$force_tty" != "1" ]; then
+    tty=""
+  fi
   remote_command="$*"
 else
   remote_command='exec "${SHELL:-/bin/sh}" -l'

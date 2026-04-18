@@ -10,6 +10,7 @@ Options:
   --platform auto|termux|macos  Host platform, default: auto.
   --prefix DIR                 Install prefix, default: ~/.agent-notify.
   --host-name NAME             Server-side host profile name.
+  --server HOST                Default SSH server alias, default: server.
   --local-port PORT            Local sshd port, default: 8022 on Termux, 22 on macOS.
   --remote-port PORT           Server reverse tunnel port, default: auto.
   --no-rc                      Do not add ~/.agent-notify/bin to shell rc.
@@ -115,8 +116,53 @@ AGENT_NOTIFY_RECEIVER=$platform
 AGENT_NOTIFY_HOST_PORT=$remote_port
 AGENT_NOTIFY_LOCAL_SSH_PORT=$local_port
 AGENT_NOTIFY_HOST_TARGET=127.0.0.1
+AGENT_NOTIFY_SERVER=$server_host
 EOF
   mv "$tmp" "$file"
+}
+
+write_termux_shortcut() {
+  file=$1
+  shift
+  tmp="${file}.tmp.$$"
+  {
+    printf '%s\n' '#!/data/data/com.termux/files/usr/bin/sh'
+    printf '%s\n' 'set -u'
+    printf '%s\n' 'if [ -f "$HOME/.agent-notify/client.env" ]; then'
+    printf '%s\n' '  . "$HOME/.agent-notify/client.env"'
+    printf '%s\n' 'fi'
+    printf '%s\n' 'server="${AGENT_NOTIFY_SERVER:-server}"'
+    printf '%s\n' "$@"
+  } >"$tmp"
+  mv "$tmp" "$file"
+  chmod +x "$file"
+}
+
+install_termux_shortcuts() {
+  shortcuts_dir="$HOME/.termux/widget/dynamic_shortcuts"
+  mkdir -p "$shortcuts_dir"
+
+  write_termux_shortcut "$shortcuts_dir/assh-connect" \
+    'exec "$HOME/.agent-notify/bin/assh" "$server"'
+
+  write_termux_shortcut "$shortcuts_dir/assh-tmux" \
+    'session="${AGENT_NOTIFY_TMUX_SESSION:-agent}"' \
+    'if command -v termux-dialog >/dev/null 2>&1; then' \
+    '  server_input=$(termux-dialog text -t "ssh server" -i "$server" 2>/dev/null || true)' \
+    '  server_picked=$(printf "%s" "$server_input" | sed -n '\''s/.*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\'')' \
+    '  [ -n "$server_picked" ] && server="$server_picked"' \
+    '  input=$(termux-dialog text -t "tmux session" -i "$session" 2>/dev/null || true)' \
+    '  picked=$(printf "%s" "$input" | sed -n '\''s/.*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\'')' \
+    '  [ -n "$picked" ] && session="$picked"' \
+    'fi' \
+    'case "$session" in *[!A-Za-z0-9_.-]*|"") session=agent ;; esac' \
+    'AGENT_NOTIFY_FORCE_TTY=1 exec "$HOME/.agent-notify/bin/assh" "$server" "tmux new -A -s $session"'
+
+  write_termux_shortcut "$shortcuts_dir/assh-takeover" \
+    'AGENT_NOTIFY_FORCE_TTY=1 exec "$HOME/.agent-notify/bin/assh" "$server" "agent-takeover-notify >/dev/null 2>&1; exec \${SHELL:-/bin/sh} -l"'
+
+  log "installed Termux dynamic shortcuts into $shortcuts_dir"
+  log "open Termux:Widget and tap CREATE SHORTCUTS"
 }
 
 rc_files() {
@@ -154,6 +200,7 @@ prefix="$HOME/.agent-notify"
 write_rc=1
 deps=auto
 host_name=
+server_host=server
 local_port=
 remote_port=auto
 
@@ -169,6 +216,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --host-name)
       host_name=$2
+      shift 2
+      ;;
+    --server)
+      server_host=$2
       shift 2
       ;;
     --local-port)
@@ -238,6 +289,7 @@ case "$platform" in
     copy_file "$src_dir/assh-termux" "$bin_dir/assh"
     copy_file "$src_dir/open-termux" "$bin_dir/open-termux"
     configure_termux
+    install_termux_shortcuts
     ;;
   macos)
     if [ "$deps" = yes ]; then
